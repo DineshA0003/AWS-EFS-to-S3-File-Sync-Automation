@@ -1,0 +1,91 @@
+🧩 EFS to S3 Auto Sync — Overview
+
+இந்த process-ல நாம் செய்யப் போவது:
+
+EFS (Elastic File System) ஐ EC2 instance-ல் mount பண்ணுவது
+
+ஒரு Linux bash script மூலம் EFS folder-ல் changes (file create, edit, delete) நடந்தால் detect பண்ணுவது
+
+
+அந்த changes-ஐ S3 bucket-க்கு automatic-ஆ sync பண்ணுவது
+⚙️ Step 1: EFS mount செய்வது
+
+முதலில் EC2 instance-ல் EFS-ஐ mount பண்ணணும்:
+
+sudo mkdir -p /mnt/efs
+sudo mount -t nfs4 -o nfsvers=4.1 fs-XXXXXX.efs.ap-south-1.amazonaws.com:/ /mnt/efs
+
+
+➡️ இங்குள்ள fs-XXXXXX என்பதை உங்கள் EFS ID-ஆவும்
+ap-south-1 என்பதை உங்கள் region-ஆவும் மாற்றுங்கள்.
+
+Reboot ஆன பிறகும் mount ஆகணும் என்றால்:
+
+echo "fs-XXXXXX.efs.ap-south-1.amazonaws.com:/ /mnt/efs nfs4 defaults,_netdev 0 0" | sudo tee -a /etc/fstab
+
+💾 Step 2: தேவையான tools install பண்ணுங்கள்
+sudo yum install -y awscli inotify-tools
+
+
+awscli → AWS S3 sync command க்கு
+
+inotify-tools → File changes detect பண்ண use ஆகும்
+
+🧠 Step 3: Auto Sync Script உருவாக்குவது
+
+ஒரு புதிய script file உருவாக்குங்கள்:
+
+sudo nano /usr/local/bin/efs_to_s3_sync.sh
+
+
+இதற்குள் கீழே உள்ள code-ஐ paste பண்ணுங்கள் 👇
+
+#!/bin/bash
+EFS_DIR="/mnt/efs"
+S3_BUCKET="s3://my-efs-backup-bucket"
+
+echo "Monitoring EFS directory: $EFS_DIR"
+inotifywait -m -r -e create,modify,delete,move "$EFS_DIR" |
+while read path action file; do
+    echo "Detected $action on $file — syncing..."
+    aws s3 sync "$EFS_DIR" "$S3_BUCKET" --delete
+done
+
+🪣 Step 4: Script-க்கு permission கொடுத்து run பண்ணுங்கள்
+sudo chmod +x /usr/local/bin/efs_to_s3_sync.sh
+nohup /usr/local/bin/efs_to_s3_sync.sh > /var/log/efs_to_s3_sync.log 2>&1 &
+
+
+✅ இப்போ, EFS folder-ல எந்த file create, modify, delete நடந்தாலும், அது தானாக S3 bucket-க்கு sync ஆகும்.
+
+⚡ Step 5 (Optional): System startup-ல auto-run ஆக systemd service அமைப்பது
+sudo nano /etc/systemd/system/efs-sync.service
+
+
+இதில் கீழே உள்ள content-ஐ paste பண்ணுங்கள்:
+
+[Unit]
+Description=EFS to S3 Auto Sync
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/efs_to_s3_sync.sh
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+
+
+பிறகு:
+
+sudo systemctl enable efs-sync
+sudo systemctl start efs-sync
+
+✅ Result
+
+/mnt/efs-ல் file add/modify/delete நடந்தவுடன்
+அது தானாக S3 bucket-க்கு upload ஆகும்
+
+Background-ல் continuous-ஆ sync ஆகும்
+
+Server reboot ஆனாலும் auto-start ஆகும்
